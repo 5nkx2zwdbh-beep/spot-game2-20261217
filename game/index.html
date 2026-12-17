@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Harbor Lights — Spot the Difference</title>
+<style>
+  body { margin:0; font-family: Georgia, serif; background:#10222e; color:#e8f2f0;
+         display:flex; flex-direction:column; align-items:center; }
+  h1 { margin:14px 0 2px; font-size:34px; letter-spacing:1px; }
+  #hud { display:flex; gap:26px; font-size:19px; margin:6px 0 10px; }
+  #hud b { color:#ffd98a; }
+  canvas { background:#dceef2; border:6px solid #2e5a6b; border-radius:10px;
+           cursor:crosshair; max-width:96vw; }
+  #bar { margin:12px 0 18px; display:flex; gap:12px; }
+  button { font:inherit; font-size:17px; padding:7px 18px; border-radius:20px;
+           border:2px solid #ffd98a; background:#1b3a4a; color:#e8f2f0; cursor:pointer; }
+  button:hover { background:#27536a; }
+  #msg { min-height:24px; font-style:italic; color:#ffd98a; }
+</style>
+</head>
+<body>
+<h1>Harbor Lights</h1>
+<div id="hud">
+  <span>Level <b id="level">1</b></span>
+  <span>Found <b id="found">0</b> / <b id="total">7</b></span>
+  <span>Remaining <b id="left">7</b></span>
+  <span>Time <b id="time">90</b>s</span>
+  <span>Score <b id="score">0</b></span>
+</div>
+<canvas id="game" width="1180" height="560"></canvas>
+<div id="msg">Click a difference in either picture. H = hint, R = restart level.</div>
+<div id="bar">
+  <button id="hintBtn">Hint (H)</button>
+  <button id="restartBtn">Restart (R)</button>
+  <button id="nextBtn">Next level</button>
+</div>
+<script>
+"use strict";
+// Harbor Lights: a harbor-at-dusk spot-the-difference game.
+// The same scene is drawn twice; the right panel quietly changes
+// a handful of details. Click either panel to mark a difference.
+// Keyboard: H hint, R restart, N next level. No network, no library.
+// Hand-written 2026-12-17.
+const cv = document.getElementById("game");
+const ctx = cv.getContext("2d");
+const PANEL_W = 570, PANEL_H = 560, GAP = 40;
+const params = new URLSearchParams(location.search);
+const shot = params.get("shot");
+
+// Each difference: centre in panel coordinates, hit radius, label.
+const LEVELS = [
+  { name: "Dusk Harbor", time: 90, diffs: [
+    { x: 470, y: 92,  r: 34, what: "the sun turned into a moon" },
+    { x: 96,  y: 210, r: 40, what: "the lighthouse stripes went teal" },
+    { x: 300, y: 330, r: 42, what: "the big boat lost its sail stripe" },
+    { x: 452, y: 300, r: 36, what: "a gull vanished" },
+    { x: 150, y: 452, r: 36, what: "the red buoy turned yellow" },
+    { x: 392, y: 448, r: 38, what: "the small boat gained a lantern" },
+    { x: 240, y: 140, r: 32, what: "a cloud shrank" },
+  ]},
+  { name: "Night Ferry", time: 75, diffs: [
+    { x: 110, y: 84,  r: 32, what: "a star went out" },
+    { x: 470, y: 92,  r: 34, what: "the moon flipped" },
+    { x: 96,  y: 210, r: 40, what: "the lighthouse lamp went dark" },
+    { x: 300, y: 330, r: 42, what: "the ferry windows changed count" },
+    { x: 452, y: 300, r: 36, what: "the gull moved" },
+    { x: 150, y: 452, r: 36, what: "the buoy sank lower" },
+    { x: 392, y: 448, r: 38, what: "the lantern went out" },
+    { x: 240, y: 140, r: 32, what: "the cloud grew" },
+  ]},
+];
+
+let level = 0, found = new Set(), score = 0, timeLeft = 90, hintAt = null;
+let timer = null;
+
+function circle(x, y, r, fill) {
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fillStyle = fill; ctx.fill();
+}
+function rect(x, y, w, h, fill) { ctx.fillStyle = fill; ctx.fillRect(x, y, w, h); }
+function tri(x1, y1, x2, y2, x3, y3, fill) {
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.lineTo(x3, y3);
+  ctx.closePath(); ctx.fillStyle = fill; ctx.fill();
+}
+
+function drawScene(ox, changed) {
+  const night = level === 1;
+  // sky and sea
+  rect(ox, 0, PANEL_W, 380, night ? "#16283d" : "#f6c98b");
+  rect(ox, 380, PANEL_W, 180, night ? "#1d4258" : "#3f7f96");
+  // sun / moon
+  if (night) {
+    circle(ox + 470, 92, 30, "#f4ead0");
+    circle(ox + (changed ? 452 : 488), 84, 26, "#16283d");
+    for (const [sx, sy] of [[60,60],[150,110],[250,50],[340,90],[110,84],[420,150]]) {
+      if (changed && sx === 110 && sy === 84) continue;
+      circle(ox + sx, sy, 3, "#ffe9a8");
+    }
+  } else if (changed) {
+    circle(ox + 470, 92, 30, "#f4ead0");
+    circle(ox + 488, 84, 26, "#f6c98b");
+  } else {
+    circle(ox + 470, 92, 34, "#ffdf6b");
+    circle(ox + 470, 92, 44, "rgba(255,190,80,0.35)");
+  }
+  // cloud
+  const cw = changed ? (night ? 150 : 70) : 110;
+  ctx.fillStyle = night ? "#2c4356" : "#fff4e0";
+  ctx.beginPath();
+  ctx.ellipse(ox + 240, 140, cw / 2, 24, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath();
+  ctx.ellipse(ox + 210, 126, cw / 3, 20, 0, 0, Math.PI * 2); ctx.fill();
+  // lighthouse
+  const stripe = changed && !night ? "#2a9d8f" : "#d64541";
+  tri(ox + 70, 380, ox + 122, 380, ox + 112, 210, "#f7f3e8");
+  tri(ox + 70, 380, ox + 80, 210, ox + 112, 210, "#f7f3e8");
+  rect(ox + 76, 300, 40, 26, stripe);
+  rect(ox + 82, 248, 30, 22, stripe);
+  rect(ox + 82, 186, 30, 26, "#333");
+  circle(ox + 97, 199, 9, changed && night ? "#555" : "#ffe27a");
+  tri(ox + 76, 186, ox + 118, 186, ox + 97, 162, "#333");
+  // rocks
+  tri(ox + 30, 420, ox + 170, 420, ox + 96, 372, "#5b6b73");
+  // big boat / ferry
+  rect(ox + 238, 348, 140, 26, "#8a5a33");
+  tri(ox + 238, 348, ox + 378, 348, ox + 352, 374, "#8a5a33");
+  tri(ox + 300, 348, ox + 300, 252, ox + 356, 348, "#fff8ea");
+  if (!changed || night) rect(ox + 300, 296, 34, 12, "#d64541");
+  rect(ox + 296, 246, 6, 104, "#6b4423");
+  if (night) {
+    const wins = changed ? 3 : 5;
+    for (let i = 0; i < wins; i++) rect(ox + 252 + i * 26, 354, 14, 12, "#ffe27a");
+  }
+  // gull
+  if (!(changed && !night)) {
+    const gx = ox + (changed && night ? 420 : 452), gy = changed && night ? 272 : 300;
+    ctx.strokeStyle = night ? "#cfe3ea" : "#444"; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(gx - 14, gy, 14, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+    ctx.beginPath(); ctx.arc(gx + 14, gy, 14, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+  }
+  // buoy
+  const by = changed && night ? 468 : 452;
+  circle(ox + 150, by, 20, changed && !night ? "#f2c14e" : "#d64541");
+  rect(ox + 146, by - 34, 8, 16, "#333");
+  // small boat + lantern
+  rect(ox + 352, 458, 84, 18, "#2e5a6b");
+  tri(ox + 352, 458, ox + 436, 458, ox + 420, 476, "#2e5a6b");
+  rect(ox + 390, 420, 5, 40, "#6b4423");
+  if ((changed && !night) || (!changed && night)) circle(ox + 392, 448 - 32, 10, "#ffe27a");
+  // waves
+  ctx.strokeStyle = "rgba(255,255,255,0.5)"; ctx.lineWidth = 3;
+  for (let i = 0; i < 6; i++) {
+    ctx.beginPath();
+    ctx.arc(ox + 70 + i * 88, 512 + (i % 2) * 22, 26, Math.PI * 1.1, Math.PI * 1.9);
+    ctx.stroke();
+  }
+}
+
+function draw() {
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  drawScene(0, false);
+  drawScene(PANEL_W + GAP, true);
+  rect(PANEL_W, 0, GAP, PANEL_H, "#10222e");
+  const diffs = LEVELS[level].diffs;
+  for (const i of found) {
+    const d = diffs[i];
+    for (const ox of [0, PANEL_W + GAP]) {
+      ctx.beginPath(); ctx.arc(ox + d.x, d.y, d.r, 0, Math.PI * 2);
+      ctx.strokeStyle = "#2ecc71"; ctx.lineWidth = 5; ctx.stroke();
+    }
+  }
+  if (hintAt !== null) {
+    const d = diffs[hintAt];
+    ctx.beginPath(); ctx.arc(PANEL_W + GAP + d.x, d.y, d.r + 12, 0, Math.PI * 2);
+    ctx.strokeStyle = "#ffd98a"; ctx.lineWidth = 4;
+    ctx.setLineDash([8, 6]); ctx.stroke(); ctx.setLineDash([]);
+  }
+  document.getElementById("level").textContent = level + 1;
+  document.getElementById("found").textContent = found.size;
+  document.getElementById("total").textContent = diffs.length;
+  document.getElementById("left").textContent = diffs.length - found.size;
+  document.getElementById("time").textContent = Math.max(0, timeLeft);
+  document.getElementById("score").textContent = score;
+}
+
+function msg(t) { document.getElementById("msg").textContent = t; }
+
+function startLevel(n) {
+  level = n % LEVELS.length;
+  found = new Set(); hintAt = null;
+  timeLeft = LEVELS[level].time;
+  msg(`${LEVELS[level].name}: ${LEVELS[level].diffs.length} differences hide in the right picture.`);
+  clearInterval(timer);
+  if (!shot) {
+    timer = setInterval(() => {
+      timeLeft--;
+      if (timeLeft <= 0) { clearInterval(timer); msg("Time up! Press R to try again."); }
+      draw();
+    }, 1000);
+  }
+  draw();
+}
+
+cv.addEventListener("click", (e) => {
+  const r = cv.getBoundingClientRect();
+  const x = (e.clientX - r.left) * cv.width / r.width;
+  const y = (e.clientY - r.top) * cv.height / r.height;
+  const px = x > PANEL_W + GAP ? x - PANEL_W - GAP : x;
+  const diffs = LEVELS[level].diffs;
+  for (let i = 0; i < diffs.length; i++) {
+    const d = diffs[i];
+    if (!found.has(i) && Math.hypot(px - d.x, y - d.y) <= d.r + 6) {
+      found.add(i); score += 100; hintAt = null;
+      msg(found.size === diffs.length
+        ? "All found! Press N for the next level."
+        : `Found: ${d.what}. ${diffs.length - found.size} to go.`);
+      draw(); return;
+    }
+  }
+  score = Math.max(0, score - 25);
+  msg("Not there - minus 25 points.");
+  draw();
+});
+
+function hint() {
+  const diffs = LEVELS[level].diffs;
+  for (let i = 0; i < diffs.length; i++) {
+    if (!found.has(i)) { hintAt = i; score = Math.max(0, score - 50); draw(); return; }
+  }
+}
+document.getElementById("hintBtn").onclick = hint;
+document.getElementById("restartBtn").onclick = () => startLevel(level);
+document.getElementById("nextBtn").onclick = () => startLevel(level + 1);
+addEventListener("keydown", (e) => {
+  if (e.key === "h" || e.key === "H") hint();
+  if (e.key === "r" || e.key === "R") startLevel(level);
+  if (e.key === "n" || e.key === "N") startLevel(level + 1);
+});
+
+// Screenshot states: ?shot=play|hint|end pre-mark differences so the
+// hand-in screenshots show markers, several still unfound, a counter.
+startLevel(0);
+if (shot === "play" || shot === "hint" || shot === "end") {
+  found = new Set(shot === "end" ? [0,1,2,3,4,5,6] : [0,2,4]);
+  score = found.size * 100;
+  if (shot === "hint") hintAt = 1;
+  if (shot === "end") msg("All found! Press N for the next level.");
+  draw();
+}
+</script>
+</body>
+</html>
